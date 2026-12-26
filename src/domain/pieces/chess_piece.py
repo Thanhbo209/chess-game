@@ -4,7 +4,12 @@ from abc import ABC, abstractmethod
 from enum import Enum
 
 ORTHOGONAL_DIRS = ((-1, 0), (1, 0), (0, -1), (0, 1))
-
+DIAGONAL_DIRS = ((-1, -1), (-1, 1), (1, -1), (1, 1))
+KNIGHT_OFFSETS = (
+    (-2, -1), (-2, 1), (-1, -2), (-1, 2),
+    (1, -2), (1, 2), (2, -1), (2, 1),
+)
+KING_OFFSETS = ORTHOGONAL_DIRS + DIAGONAL_DIRS
 
 from typing import TYPE_CHECKING
 
