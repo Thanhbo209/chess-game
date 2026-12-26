@@ -1,7 +1,7 @@
 from typing import ClassVar
 
 from ..pieces.bishop import Bishop
-from ..pieces.chess_piece import ChessPiece, Color
+from ..pieces.chess_piece import ChessPiece, Color, PieceType
 from ..pieces.king import King
 from ..pieces.knight import Knight
 from ..pieces.pawn import Pawn
@@ -79,6 +79,15 @@ class Board:
 
     def reset(self) -> None:
         self.initialize_board()
+
+    def find_king(self, color: Color) -> Position | None:
+        for row in range(8):
+            for col in range(8):
+                piece = self._board[row][col]
+                if piece is not None and piece.color == color and piece.piece_type == PieceType.KING:
+                    return Position(row, col)
+
+        return None
 
 
 if __name__ == "__main__":

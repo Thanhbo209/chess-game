@@ -1,7 +1,7 @@
 from src.domain.pieces.chess_piece import Color
 from src.domain.pieces.king import King
 from src.domain.pieces.pawn import Pawn
-from tests.movement_checks import MovementTestCase, SIDES
+from tests.movement_checks import SIDES, MovementTestCase
 
 
 class TestKingMovement(MovementTestCase):

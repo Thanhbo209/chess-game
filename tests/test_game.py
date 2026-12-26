@@ -92,3 +92,45 @@ class TestChessGame(unittest.TestCase):
         self.assertEqual(dest_piece.piece_type, PieceType.PAWN)  # type: ignore[union-attr]
         self.assertEqual(record.captured_piece_type, PieceType.PAWN)
         self.assertEqual(self.game.current_turn, Color.BLACK)
+
+    def test_legal_move_queries_respect_turn_and_preserve_game_state(self) -> None:
+        before = self.game.board.board
+        self.assertEqual(self.game.get_legal_moves(self.sq("e7")), [])
+        self.assertEqual(self.game.get_legal_moves(self.sq("e4")), [])
+        self.assertCountEqual(
+            self.game.get_legal_moves(self.sq("e2")), [self.sq("e3"), self.sq("e4")]
+        )
+        self.assertEqual(self.game.board.board, before)
+        self.assertEqual(self.game.current_turn, Color.WHITE)
+        self.assertEqual(self.game.history, ())
+
+        self.game.make_move(self.sq("e2"), self.sq("e4"))
+        self.assertEqual(self.game.get_legal_moves(self.sq("g1")), [])
+        self.assertCountEqual(
+            self.game.get_legal_moves(self.sq("e7")), [self.sq("e6"), self.sq("e5")]
+        )
+
+    def test_reject_ignored_check_then_allow_block(self) -> None:
+        # The bishop on b5 checks the black king through c6 and d7.
+        self.game.make_move(self.sq("e2"), self.sq("e4"))
+        self.game.make_move(self.sq("d7"), self.sq("d5"))
+        self.game.make_move(self.sq("f1"), self.sq("b5"))
+        before = self.game.board.board
+        blocking_pawn = self.game.board.get_piece(self.sq("c7"))
+        history = self.game.history
+
+        self.assertEqual(self.game.get_legal_moves(self.sq("a7")), [])
+        self.assertEqual(self.game.get_legal_moves(self.sq("c7")), [self.sq("c6")])
+        with self.assertRaises(InvalidMoveError):
+            self.game.make_move(self.sq("a7"), self.sq("a6"))
+        self.assertEqual(self.game.board.board, before)
+        self.assertEqual(self.game.history, history)
+        self.assertEqual(self.game.current_turn, Color.BLACK)
+
+        record = self.game.make_move(self.sq("c7"), self.sq("c6"))
+        self.assertEqual(self.game.history, history + (record,))
+        self.assertEqual(record.move_number, 4)
+        self.assertIsNone(record.captured_piece_type)
+        self.assertEqual(self.game.current_turn, Color.WHITE)
+        self.assertIsNone(self.game.board.get_piece(self.sq("c7")))
+        self.assertIs(self.game.board.get_piece(self.sq("c6")), blocking_pawn)

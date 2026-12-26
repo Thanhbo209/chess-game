@@ -213,7 +213,6 @@ class TestBoard(unittest.TestCase):
         self.assertEqual(len(pieces), 32)
 
     # --- Encapsulation ---
-
     def test_external_modifications_cannot_corrupt_board(self) -> None:
         pos = Position(0, 0)
         rook = Rook(Color.BLACK)
