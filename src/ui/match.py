@@ -1,0 +1,184 @@
+"""State shared by mouse, keyboard and rendering. Chess rules live in Game."""
+
+from collections.abc import Callable
+
+from src.domain.board.position import Position
+from src.domain.games.game import Game
+from src.domain.games.move import GameStatus, Move
+from src.domain.pieces.chess_piece import Color, PieceType
+
+LETTERS = {
+    PieceType.KING: "K", PieceType.QUEEN: "Q", PieceType.ROOK: "R",
+    PieceType.BISHOP: "B", PieceType.KNIGHT: "N", PieceType.PAWN: "",
+}
+PROMOTIONS = (PieceType.QUEEN, PieceType.ROOK, PieceType.BISHOP, PieceType.KNIGHT)
+MATERIAL = {
+    PieceType.PAWN: 1, PieceType.KNIGHT: 3, PieceType.BISHOP: 3,
+    PieceType.ROOK: 5, PieceType.QUEEN: 9, PieceType.KING: 0,
+}
+DRAW_NAMES = {
+    GameStatus.STALEMATE: "Stalemate",
+    GameStatus.DRAW_INSUFFICIENT_MATERIAL: "Insufficient material",
+    GameStatus.DRAW_FIFTY_MOVE: "50-move rule",
+    GameStatus.DRAW_THREEFOLD_REPETITION: "Threefold repetition",
+    GameStatus.DRAW_SEVENTY_FIVE_MOVE: "75-move rule",
+    GameStatus.DRAW_FIVEFOLD_REPETITION: "Fivefold repetition",
+    GameStatus.DRAW_AGREEMENT: "By agreement",
+}
+
+
+def disambiguation(game: Game, origin: Position, dest: Position, kind: PieceType) -> str:
+    """Use file, rank or both when another legal move has the same notation."""
+    if kind in (PieceType.PAWN, PieceType.KING):
+        return ""
+    others = []
+    for row, pieces in enumerate(game.board.board):
+        for col, other in enumerate(pieces):
+            if other is None or other.color != game.current_turn or other.piece_type != kind:
+                continue
+            square = Position(row, col)
+            if square != origin and dest in game.get_legal_moves(square):
+                others.append(square)
+    if not others:
+        return ""
+    if all(other.col != origin.col for other in others):
+        return str(origin)[0]
+    if all(other.row != origin.row for other in others):
+        return str(origin)[1]
+    return str(origin)
+
+
+def notation(move: Move, qualifier: str, status: GameStatus) -> str:
+    if move.is_castling:
+        result = "O-O" if move.to_pos.col == 6 else "O-O-O"
+    else:
+        result = LETTERS[move.piece_type] + qualifier
+        if move.captured_piece_type:
+            if move.piece_type == PieceType.PAWN:
+                result += str(move.from_pos)[0]
+            result += "x"
+        result += str(move.to_pos)
+        if move.promotion_piece_type:
+            result += "=" + LETTERS[move.promotion_piece_type]
+    return result + {GameStatus.CHECK: "+", GameStatus.CHECKMATE: "#"}.get(status, "")
+
+
+class Match:
+    def __init__(self, on_move: Callable[[], None] | None = None) -> None:
+        self.on_move = on_move
+        self.game = Game()
+        self.flipped = False
+        self.moves: list[str] = []
+        self.selected: Position | None = None
+        self.targets: list[Position] = []
+        self.promotion: Position | None = None
+        self.confirm: str | None = None
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.cancel()
+        self.status = self.game.status
+        self.claims = self.game.claimable_draws
+        self.checked = (
+            self.game.board.find_king(self.game.current_turn)
+            if self.game.is_in_check() else None
+        )
+        self.captures: dict[Color, list[PieceType]] = {color: [] for color in Color}
+        for move in self.game.history:
+            if move.captured_piece_type:
+                self.captures[move.color].append(move.captured_piece_type)
+        self.material = {color: 0 for color in Color}
+        for row in self.game.board.board:
+            for piece in row:
+                if piece is not None:
+                    self.material[piece.color] += MATERIAL[piece.piece_type]
+
+    @property
+    def player_order(self) -> tuple[Color, Color]:
+        """Players from the top of the screen to the bottom."""
+        return (Color.WHITE, Color.BLACK) if self.flipped else (Color.BLACK, Color.WHITE)
+
+    def advantage(self, color: Color) -> int:
+        return self.material[color] - min(self.material.values())
+
+    @property
+    def headline(self) -> str:
+        if self.status == GameStatus.CHECKMATE:
+            return "Black wins" if self.game.current_turn == Color.WHITE else "White wins"
+        if self.status.is_game_over:
+            return "Draw"
+        player = self.game.current_turn.value.title()
+        return player + (" in check" if self.status == GameStatus.CHECK else " to move")
+
+    @property
+    def detail(self) -> str:
+        if self.status == GameStatus.CHECKMATE:
+            return "Checkmate"
+        if self.status in DRAW_NAMES:
+            return DRAW_NAMES[self.status]
+        return f"Move {len(self.moves) // 2 + 1}"
+
+    def cancel(self) -> None:
+        self.selected = None
+        self.targets = []
+        self.promotion = None
+        self.confirm = None
+
+    def select(self, square: Position) -> None:
+        if self.status.is_game_over or self.promotion or self.confirm:
+            return
+        piece = self.game.board.get_piece(square)
+        if square in self.targets:
+            assert self.selected is not None
+            moving = self.game.board.get_piece(self.selected)
+            if moving and moving.piece_type == PieceType.PAWN and square.row in (0, 7):
+                self.promotion = square
+            else:
+                self._move(square)
+        elif piece and piece.color == self.game.current_turn and square != self.selected:
+            self.selected = square
+            self.targets = self.game.get_legal_moves(square)
+        else:
+            self.cancel()
+
+    def promote(self, kind: PieceType) -> None:
+        if self.promotion and kind in PROMOTIONS:
+            self._move(self.promotion, kind)
+
+    def _move(self, dest: Position, promotion: PieceType | None = None) -> None:
+        assert self.selected is not None
+        piece = self.game.board.get_piece(self.selected)
+        assert piece is not None
+        qualifier = disambiguation(self.game, self.selected, dest, piece.piece_type)
+        record = self.game.make_move(self.selected, dest, promotion)
+        self.refresh()
+        self.moves.append(notation(record, qualifier, self.status))
+        if self.on_move is not None:
+            self.on_move()
+
+    def undo(self) -> None:
+        # Replaying restores castling, en passant and repetition counts together.
+        if self.status in (
+            GameStatus.DRAW_AGREEMENT, GameStatus.DRAW_THREEFOLD_REPETITION,
+            GameStatus.DRAW_FIFTY_MOVE,
+        ):
+            keep = self.game.history
+        else:
+            keep = self.game.history[:-1]
+        game = Game()
+        for move in keep:
+            game.make_move(move.from_pos, move.to_pos, move.promotion_piece_type)
+        self.game = game
+        self.moves = self.moves[:len(keep)]
+        self.refresh()
+
+    def accept(self) -> None:
+        if self.confirm == "new":
+            self.game.reset()
+            self.moves.clear()
+        elif self.confirm == "draw":
+            if self.claims:
+                self.game.claim_draw(min(self.claims, key=lambda reason: reason.value))
+            else:
+                self.game.agree_draw()
+        self.refresh()
