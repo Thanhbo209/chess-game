@@ -1,7 +1,6 @@
 import unittest
 from typing import ClassVar
 
-from src.domain.board.position import Position
 from src.domain.pieces.bishop import Bishop
 from src.domain.pieces.chess_piece import ChessPiece, Color, PieceType
 from src.domain.pieces.king import King
@@ -55,13 +54,6 @@ class TestChessPiece(unittest.TestCase):
         with self.assertRaises(AttributeError):
             king.color = Color.BLACK  # type: ignore[misc]
 
-    def test_get_moves_raises_not_implemented_error(self) -> None:
-        dummy_pos = Position(0, 0)
-        for piece_cls, _, _ in self.PIECE_SPECS:
-            with self.subTest(piece=piece_cls.__name__):
-                piece = piece_cls(Color.WHITE)
-                with self.assertRaises(NotImplementedError):
-                    piece.get_moves(dummy_pos, board=None)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":
