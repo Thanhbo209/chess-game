@@ -2,6 +2,7 @@
 
 import pygame as pg
 
+from src.domain.ai.difficulty import DIFFICULTY_PRESETS
 from src.domain.board.position import Position
 from src.domain.pieces.chess_piece import Color, PieceType
 
@@ -38,6 +39,7 @@ from .layout import (
     square_at,
 )
 from .match import DRAW_NAMES, MATERIAL, Match
+from .setup import GameSetup, draw_setup
 
 WHITE, BLACK = Color.WHITE, Color.BLACK
 
@@ -46,6 +48,7 @@ class View(Canvas):
     def __init__(self) -> None:
         super().__init__()
         self.scroll = 0
+        self.preview = Match()
         self.corners = pg.Surface(BOARD.size, pg.SRCALPHA)
         self.corners.fill(BG)
         pg.draw.rect(self.corners, (0, 0, 0, 0), self.corners.get_rect(), border_radius=6)
@@ -68,9 +71,25 @@ class View(Canvas):
         image.blit(sprite, (3, 3))
         return pg.transform.smoothscale(image, (image.width // 3, image.height // 3))
 
+    def selection(self, setup: GameSetup) -> pg.Surface:
+        self.surface.fill(BG)
+        self.preview.flipped = setup.side == BLACK
+        self.board(self.preview, False, interactive=False)
+        top, bottom = self.preview.player_order
+        preset = DIFFICULTY_PRESETS[setup.level]
+        opponent = f"{preset.name}  ({preset.rating})" if setup.vs_bot else "Player 2"
+        player = "You" if setup.vs_bot else "Player 1"
+        for bar, color, name in ((TOP_PLAYER, top, opponent), (BOTTOM_PLAYER, bottom, player)):
+            self.avatar(bar, color, False)
+            self.text(name, bar.left + 62, bar.centery, 19, TEXT, True)
+            side = color.value.title() if setup.side else "Random"
+            self.text(side, bar.right - 2, bar.centery, 16, MUTED, anchor="midright")
+        draw_setup(self, setup)
+        return self.surface
+
     def draw(self, match: Match, dragging: bool = False) -> pg.Surface:
         self.surface.fill(BG)
-        self.board(match, dragging)
+        self.board(match, dragging, interactive=not match.bot_turn)
         top, bottom = match.player_order
         self.player(match, top, TOP_PLAYER)
         self.player(match, bottom, BOTTOM_PLAYER)
@@ -83,10 +102,10 @@ class View(Canvas):
             self.dialog(match)
         return self.surface
 
-    def board(self, match: Match, dragging: bool) -> None:
+    def board(self, match: Match, dragging: bool, *, interactive: bool) -> None:
         self.box(BOARD.move(0, 3), "#22211f", 6)
         last = match.game.history[-1] if match.moves else None
-        hover = square_at(self.hover, match.flipped)
+        hover = square_at(self.hover, match.flipped) if interactive else None
         for row, pieces in enumerate(match.game.board.board):
             for col, piece in enumerate(pieces):
                 pos = Position(row, col)
@@ -121,20 +140,22 @@ class View(Canvas):
         # Mask the four outside corners without adding seams between squares.
         self.surface.blit(self.corners, BOARD)
 
-    def player(self, match: Match, color: Color, bar: pg.Rect) -> None:
+    def avatar(self, bar: pg.Rect, color: Color, active: bool) -> None:
         avatar = pg.Rect(bar.x, bar.y, bar.h, bar.h)
-        active = not match.status.is_game_over and color == match.game.current_turn
         if active:
             self.box(avatar.inflate(6, 6), GREEN, 8)
             self.box(avatar.inflate(2, 2), BG, 7)
         self.box(avatar, "#96b470" if color == WHITE else "#e5b267", 6)
         self.piece(color, PieceType.KNIGHT, 48, *avatar.center)
 
-        x = avatar.right + 14
+    def player(self, match: Match, color: Color, bar: pg.Rect) -> None:
+        active = not match.status.is_game_over and color == match.game.current_turn
+        self.avatar(bar, color, active)
+        x = bar.left + 62
         taken = match.captures[color]
         lead = match.advantage(color)
         name_y = bar.y + 10 if taken or lead else bar.centery - 1
-        self.text(color.value.title(), x, name_y, 19, TEXT, True)
+        self.text(match.player_name(color), x, name_y, 19, TEXT, True)
         enemy = BLACK if color == WHITE else WHITE
         previous = None
         for kind in sorted(taken, key=MATERIAL.__getitem__):
@@ -153,7 +174,8 @@ class View(Canvas):
             self.box(badge, fill, 6)
             dot = "#da5543" if match.checked else "#83b347"
             pg.draw.circle(self.surface, dot, (badge.left + 17, badge.centery), 5)
-            self.text(match.headline, badge.centerx + 8, badge.centery - 1, 16, ink, True, "center")
+            size = 14 if match.bot_failed else 16
+            self.text(match.headline, badge.centerx + 8, badge.centery - 1, size, ink, True, "center")
         elif match.status.is_game_over:
             winner = match.game.winner
             score = "½" if winner is None else "1" if color == winner else "0"
@@ -164,7 +186,7 @@ class View(Canvas):
         x, y = SIDEBAR.left, SIDEBAR.top
         self.piece(BLACK, PieceType.PAWN, 39, x + 30, y + 31)
         self.piece(WHITE, PieceType.PAWN, 40, x + 43, y + 36)
-        self.text("Local Play", x + 67, y + 32, 22, TEXT, True)
+        self.text("vs Bot" if match.preset else "Local Play", x + 67, y + 32, 22, TEXT, True)
         self.surface.blit(icon("infinity", MUTED, 22), (SIDEBAR.right - 108, y + 23))
         self.text("Untimed", SIDEBAR.right - 19, y + 33, 15, MUTED, True, "midright")
         self.history(match)
@@ -186,8 +208,11 @@ class View(Canvas):
             self.piece(BLACK, PieceType.ROOK, 65, cx - 38, cy - 11)
             self.piece(BLACK, PieceType.BISHOP, 69, cx + 37, cy - 15)
             self.piece(WHITE, PieceType.KNIGHT, 86, cx, cy - 15)
-            self.text("White plays first", cx, cy + 51, 19, TEXT, True, "center")
+            title = "Bot to move" if match.bot_turn else "White plays first"
+            self.text(title, cx, cy + 51, 19, TEXT, True, "center")
             tip = "Choose a highlighted square" if match.targets else "Click or drag a piece to begin"
+            if match.bot_turn:
+                tip = "Press R to try again" if match.bot_failed else "Waiting for the opening move"
             self.text(tip, cx, cy + 81, 15, MUTED, anchor="center")
             return
 
@@ -231,9 +256,7 @@ class View(Canvas):
                 self.piece(match.game.current_turn, kind, 62, rect.centerx, rect.y + 35)
                 self.text(kind.value.title(), rect.centerx, rect.y + 78, 14, BG, True, "center")
             return
-        if match.confirm == "new":
-            title, note, action = "Start a new game?", "The current game will be cleared.", "New Game"
-        elif match.claims:
+        if match.claims:
             reason = min(match.claims, key=lambda item: item.value)
             title, note, action = "Claim a draw?", DRAW_NAMES[reason], "Claim draw"
         else:

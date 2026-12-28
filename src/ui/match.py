@@ -2,6 +2,8 @@
 
 from collections.abc import Callable
 
+from src.domain.ai.chess_ai import MoveCandidate
+from src.domain.ai.difficulty import DIFFICULTY_PRESETS, DifficultyLevel
 from src.domain.board.position import Position
 from src.domain.games.game import Game
 from src.domain.games.move import GameStatus, Move
@@ -64,10 +66,18 @@ def notation(move: Move, qualifier: str, status: GameStatus) -> str:
 
 
 class Match:
-    def __init__(self, on_move: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        on_move: Callable[[], None] | None = None,
+        *,
+        difficulty: DifficultyLevel | None = None,
+        bottom: Color = Color.WHITE,
+    ) -> None:
         self.on_move = on_move
         self.game = Game()
-        self.flipped = False
+        self.flipped = bottom == Color.BLACK
+        self.preset = DIFFICULTY_PRESETS[difficulty] if difficulty is not None else None
+        self.bot_color = self.player_order[0] if self.preset else None
         self.moves: list[str] = []
         self.selected: Position | None = None
         self.targets: list[Position] = []
@@ -77,6 +87,7 @@ class Match:
 
     def refresh(self) -> None:
         self.cancel()
+        self.bot_failed = False
         self.status = self.game.status
         self.claims = self.game.claimable_draws
         self.checked = (
@@ -102,11 +113,28 @@ class Match:
         return self.material[color] - min(self.material.values())
 
     @property
+    def bot_turn(self) -> bool:
+        return not self.status.is_game_over and self.game.current_turn == self.bot_color
+
+    @property
+    def can_undo(self) -> bool:
+        return any(move.color != self.bot_color for move in self.game.history)
+
+    def player_name(self, color: Color) -> str:
+        if self.preset is None:
+            return color.value.title()
+        if color == self.bot_color:
+            return f"{self.preset.name}  ({self.preset.rating})"
+        return f"You  ·  {color.value.title()}"
+
+    @property
     def headline(self) -> str:
         if self.status == GameStatus.CHECKMATE:
             return "Black wins" if self.game.current_turn == Color.WHITE else "White wins"
         if self.status.is_game_over:
             return "Draw"
+        if self.bot_turn:
+            return "Bot error · R to retry" if self.bot_failed else "Thinking..."
         player = self.game.current_turn.value.title()
         return player + (" in check" if self.status == GameStatus.CHECK else " to move")
 
@@ -125,7 +153,7 @@ class Match:
         self.confirm = None
 
     def select(self, square: Position) -> None:
-        if self.status.is_game_over or self.promotion or self.confirm:
+        if self.status.is_game_over or self.bot_turn or self.promotion or self.confirm:
             return
         piece = self.game.board.get_piece(square)
         if square in self.targets:
@@ -134,7 +162,7 @@ class Match:
             if moving and moving.piece_type == PieceType.PAWN and square.row in (0, 7):
                 self.promotion = square
             else:
-                self._move(square)
+                self._move(self.selected, square)
         elif piece and piece.color == self.game.current_turn and square != self.selected:
             self.selected = square
             self.targets = self.game.get_legal_moves(square)
@@ -142,15 +170,19 @@ class Match:
             self.cancel()
 
     def promote(self, kind: PieceType) -> None:
-        if self.promotion and kind in PROMOTIONS:
-            self._move(self.promotion, kind)
+        if self.selected and self.promotion and kind in PROMOTIONS:
+            self._move(self.selected, self.promotion, kind)
 
-    def _move(self, dest: Position, promotion: PieceType | None = None) -> None:
-        assert self.selected is not None
-        piece = self.game.board.get_piece(self.selected)
+    def play_bot_move(self, move: MoveCandidate) -> None:
+        if not self.bot_turn:
+            raise ValueError("The bot cannot move on a human turn")
+        self._move(move.origin, move.destination, move.promotion)
+
+    def _move(self, origin: Position, dest: Position, promotion: PieceType | None = None) -> None:
+        piece = self.game.board.get_piece(origin)
         assert piece is not None
-        qualifier = disambiguation(self.game, self.selected, dest, piece.piece_type)
-        record = self.game.make_move(self.selected, dest, promotion)
+        qualifier = disambiguation(self.game, origin, dest, piece.piece_type)
+        record = self.game.make_move(origin, dest, promotion)
         self.refresh()
         self.moves.append(notation(record, qualifier, self.status))
         if self.on_move is not None:
@@ -158,6 +190,8 @@ class Match:
 
     def undo(self) -> None:
         # Replaying restores castling, en passant and repetition counts together.
+        if not self.can_undo:
+            return
         if self.status in (
             GameStatus.DRAW_AGREEMENT, GameStatus.DRAW_THREEFOLD_REPETITION,
             GameStatus.DRAW_FIFTY_MOVE,
@@ -165,6 +199,8 @@ class Match:
             keep = self.game.history
         else:
             keep = self.game.history[:-1]
+            if self.game.history[-1].color == self.bot_color:
+                keep = keep[:-1]
         game = Game()
         for move in keep:
             game.make_move(move.from_pos, move.to_pos, move.promotion_piece_type)
@@ -173,12 +209,9 @@ class Match:
         self.refresh()
 
     def accept(self) -> None:
-        if self.confirm == "new":
-            self.game.reset()
-            self.moves.clear()
-        elif self.confirm == "draw":
+        if self.confirm == "draw":
             if self.claims:
                 self.game.claim_draw(min(self.claims, key=lambda reason: reason.value))
-            else:
+            elif self.preset is None:
                 self.game.agree_draw()
         self.refresh()

@@ -74,6 +74,21 @@ def icon(name: str, color: str, size: int) -> pg.Surface:
         for y in (5, 12, 19):
             pg.draw.circle(img, color, (14, y * 4), 6)
             stroke((8, y), (22, y))
+    elif name == "bot":
+        pg.draw.rect(img, color, (13, 26, 70, 57), 7, border_radius=13)
+        stroke((12, 7), (12, 3))
+        pg.draw.circle(img, color, (48, 10), 7)
+        for x in (35, 61):
+            pg.draw.circle(img, color, (x, 54), 6)
+        for x in (1, 23):
+            stroke((x, 12), (x, 15))
+    elif name == "players":
+        pg.draw.circle(img, color, (35, 29), 17, 7)
+        stroke((1, 21), (1, 18), (4, 15), (13, 15), (16, 18), (16, 21))
+        stroke((16, 3), (19, 5), (19, 10), (16, 12))
+        stroke((19, 15), (22, 17), (23, 21))
+    elif name == "play":
+        pg.draw.polygon(img, color, [(20, 8), (87, 48), (20, 88)])
     elif name == "infinity":
         stroke((12, 12), (8, 8), (5, 8), (2, 10), (2, 14), (5, 16), (8, 16),
                (16, 8), (19, 8), (22, 10), (22, 14), (19, 16), (16, 16), (12, 12))

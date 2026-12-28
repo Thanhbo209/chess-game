@@ -52,8 +52,10 @@ def cell(pos: Position, flipped: bool) -> pg.Rect:
 
 def enabled(name: str, match: Match) -> bool:
     if name == "undo":
-        return bool(match.moves)
+        return match.can_undo
     if name == "draw":
+        if match.preset:
+            return not match.bot_turn and bool(match.claims)
         return not match.status.is_game_over and (bool(match.claims) or len(match.moves) >= 2)
     return True
 

@@ -1,8 +1,11 @@
 import os
+import time
 import unittest
 from importlib.util import find_spec
 from unittest.mock import Mock, patch
 
+from src.domain.ai.chess_ai import MoveCandidate
+from src.domain.ai.difficulty import DifficultyLevel
 from src.domain.games.move import GameStatus
 from src.domain.pieces.chess_piece import Color, PieceType
 from src.ui.match import Match
@@ -84,17 +87,20 @@ class TestPygame(unittest.TestCase):
         env = patch.dict(os.environ, {"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
         env.start()
         cls.addClassCleanup(env.stop)
-        from src.ui import graphics, layout
+        from src.ui import graphics, layout, setup
         from src.ui.app import App, pg
 
         cls.pg = pg
         cls.layout = layout
+        cls.menu = setup
         cls.addClassCleanup(pg.quit)
         cls.addClassCleanup(graphics.font.cache_clear)
         cls.app = App()
 
     def setUp(self) -> None:
+        self.addCleanup(self.app.stop_search)
         self.app.stop_drag()
+        self.app.setup = None
         self.app.match = Match(on_move=self.app.play_move_sound)
         self.app.view.scroll = 0
         self.app.view.hover = (-1, -1)
@@ -112,6 +118,109 @@ class TestPygame(unittest.TestCase):
     def click(self, point: tuple[int, int]) -> None:
         self.mouse(self.pg.MOUSEBUTTONDOWN, point)
         self.mouse(self.pg.MOUSEBUTTONUP, point)
+
+    def test_start_screen_previews_sides_and_requires_start(self) -> None:
+        self.app.setup = self.menu.GameSetup()
+        self.app.render()
+        self.click(self.position("e2"))
+        self.app.key(self.pg.K_ESCAPE)
+        self.assertIsNotNone(self.app.setup)
+        self.assertIsNone(self.app.match.selected)
+        self.click(self.menu.MODES[False].center)
+        self.click(self.menu.SIDES[Color.BLACK].center)
+        self.app.render()
+        self.assertTrue(self.app.view.preview.flipped)
+        self.click(self.menu.START.center)
+        self.assertIsNone(self.app.setup)
+        self.assertTrue(self.app.match.flipped)
+        self.assertIsNone(self.app.match.bot_color)
+        play(self.app.match, "e2e4 e7e5")
+        self.assertEqual(self.app.match.moves, ["e4", "e5"])
+
+    def test_every_bot_preset_and_random_color(self) -> None:
+        for level in DifficultyLevel:
+            with self.subTest(level=level):
+                self.app.key(self.pg.K_n)
+                self.click(self.menu.MODES[True].center)
+                self.click(self.menu.LEVELS[level].center)
+                self.click(self.menu.SIDES[None].center)
+                with patch("src.ui.setup.random.choice", return_value=Color.BLACK):
+                    self.app.key(self.pg.K_RETURN)
+                match = self.app.match
+                self.assertEqual(match.preset.level, level)
+                self.assertEqual(match.bot_color, Color.WHITE)
+                self.assertTrue(match.flipped)
+                self.assertTrue(match.bot_turn)
+                self.assertFalse(match.can_undo)
+                self.app.render()
+                self.click(self.position("e2"))
+                self.assertIsNone(match.selected)
+
+    def test_bot_plays_opening_in_background_when_user_is_black(self) -> None:
+        self.app.setup = self.menu.GameSetup()
+        self.app.key(self.pg.K_1)
+        self.app.key(self.pg.K_b)
+        self.app.key(self.pg.K_RETURN)
+        self.assertFalse(self.app.update_bot())
+        self.assertIsNotNone(self.app.search)
+        deadline = time.monotonic() + 10
+        while not self.app.update_bot():
+            if time.monotonic() > deadline:
+                self.fail("The bot did not finish its opening move")
+            time.sleep(0.01)
+        self.assertIsNone(self.app.search)
+        self.assertFalse(self.app.match.bot_failed)
+        self.assertEqual(self.app.match.game.current_turn, Color.BLACK)
+        self.assertEqual(len(self.app.match.moves), 1)
+        self.assertFalse(self.app.match.can_undo)
+
+    def test_flip_preserves_human_side_and_undo_takes_back_both_moves(self) -> None:
+        self.app.setup = self.menu.GameSetup()
+        self.app.key(self.pg.K_RETURN)
+        play(self.app.match, "e2e4")
+        self.app.key(self.pg.K_f)
+        self.assertEqual(self.app.match.bot_color, Color.BLACK)
+        self.assertTrue(self.app.match.bot_turn)
+        self.click(self.position("e7"))
+        self.assertIsNone(self.app.match.selected)
+        with patch("src.ui.app.BotTurn") as worker:
+            worker.return_value.poll.return_value = MoveCandidate(SQ["e7"], SQ["e5"])
+            self.app.update_bot()
+            self.app.update_bot()
+            worker.return_value.close.assert_called_once()
+        self.assertEqual(self.app.match.moves, ["e4", "e5"])
+        self.assertFalse(self.layout.enabled("draw", self.app.match))
+        self.app.key(self.pg.K_u)
+        self.assertEqual(self.app.match.moves, [])
+        self.assertFalse(self.app.match.bot_turn)
+
+    def test_new_game_cancels_search_and_back_preserves_the_match(self) -> None:
+        self.app.setup = self.menu.GameSetup()
+        self.app.key(self.pg.K_RETURN)
+        play(self.app.match, "d2d4")
+        with patch("src.ui.app.BotTurn") as worker:
+            self.app.update_bot()
+            self.app.key(self.pg.K_n)
+            worker.return_value.close.assert_called_once()
+            self.app.key(self.pg.K_TAB)
+            self.assertFalse(self.app.update_bot())
+            self.app.key(self.pg.K_ESCAPE)
+            self.assertTrue(self.app.match.bot_turn)
+            self.assertEqual(self.app.match.moves, ["d4"])
+            self.app.update_bot()
+            self.app.key(self.pg.K_u)
+            self.assertIsNone(self.app.search)
+            self.assertEqual(self.app.match.moves, [])
+            worker.return_value.poll.assert_not_called()
+
+    def test_failed_search_can_retry(self) -> None:
+        self.app.setup = self.menu.GameSetup(side=Color.BLACK)
+        self.app.key(self.pg.K_RETURN)
+        with patch("src.ui.app.BotTurn", side_effect=OSError("No worker")):
+            self.assertTrue(self.app.update_bot())
+            self.assertTrue(self.app.match.bot_failed)
+        self.app.key(self.pg.K_r)
+        self.assertFalse(self.app.match.bot_failed)
 
     def test_real_move_sound_loads_and_plays_on_dummy_device(self) -> None:
         sound = self.app.move_sound
@@ -249,7 +358,7 @@ class TestPygame(unittest.TestCase):
         self.assertEqual(self.app.match.moves[-1], "bxa8=N")
         self.assertEqual(self.app.match.captures[Color.WHITE], [PieceType.PAWN, PieceType.ROOK])
 
-    def test_draw_then_new_game_confirmation(self) -> None:
+    def test_draw_then_new_game_selection(self) -> None:
         self.click(self.layout.BUTTONS["draw"].center)
         self.assertIsNone(self.app.match.confirm)
         play(self.app.match, "d2d4 d7d5")
@@ -258,7 +367,9 @@ class TestPygame(unittest.TestCase):
         self.click(self.layout.ACCEPT.center)
         self.assertEqual(self.app.match.status, GameStatus.DRAW_AGREEMENT)
         self.click(self.layout.BUTTONS["new"].center)
-        self.click(self.layout.CANCEL.center)
+        self.assertIsNotNone(self.app.setup)
+        self.click(self.menu.BACK.center)
+        self.assertIsNone(self.app.setup)
         self.assertEqual(len(self.app.match.moves), 2)
         self.app.key(self.pg.K_n)
         self.app.key(self.pg.K_RETURN)

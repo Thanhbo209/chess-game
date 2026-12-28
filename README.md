@@ -1,12 +1,13 @@
 <h1 align="center">Local Chess</h1>
 
 <p align="center">
-  <strong>Local two-player chess · Four AI presets for Python</strong><br>
-  Play an untimed game on one computer or explore how chess bots choose moves.
+  <strong>Local two-player chess · Four AI opponents</strong><br>
+  Share the board with a friend or practice against a bot at your own pace.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#choose-a-mode">Choose a mode</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#chess-rules">Chess rules</a> ·
   <a href="#chess-ai">Chess AI</a> ·
@@ -20,7 +21,7 @@
 
 ## Quick start
 
-**Choose how to play.** Launch the Pygame app for two people sharing a computer. To try the bots, use the [Python example](#chess-ai) below. The desktop app does not yet have a bot selection screen.
+Launch the desktop app to play against a bot or a friend. To use a bot in your own Python script, see the [AI example](#try-a-bot-reply).
 
 Install **Python 3.11 or newer**. The game uses [pygame-ce 2.5.9](requirements.txt) and includes all piece images and the [move sound](assets/sounds/move.wav).
 
@@ -49,6 +50,17 @@ python3 -m venv .venv
 .venv/bin/python main.py
 ```
 
+## Choose a mode
+
+![New Game screen with the Easy bot selected and White at the bottom](assets/game-setup.png)
+
+- **vs Bot** — Pick a difficulty and play as White, Black or Random. Your pieces start at the bottom. When you play Black, the bot makes the opening move.
+- **2 Players** — Share the computer and choose which color starts at the bottom.
+
+Click **Start Game** or press <kbd>Enter</kbd>. In the selector, <kbd>Tab</kbd> switches modes, <kbd>1</kbd> through <kbd>4</kbd> choose difficulty, and <kbd>W</kbd>, <kbd>R</kbd> or <kbd>B</kbd> select White, Random or Black. If you opened the selector during a match, press <kbd>Esc</kbd> to resume it.
+
+Bot games are casual. Practice Elo labels describe the presets and no player rating is recorded.
+
 ## Controls
 
 White moves first. **Click a piece, then its destination**, or drag and drop it. Dots show open destinations and rings mark captures. Yellow squares show the last move. A red square warns that the king is in check.
@@ -56,8 +68,8 @@ White moves first. **Click a piece, then its destination**, or drag and drop it.
 | Action | Control |
 | --- | --- |
 | Flip the board and both player rows | <kbd>F</kbd> |
-| Undo one turn or withdraw a draw decision | <kbd>U</kbd> |
-| Start a new game | <kbd>N</kbd> |
+| Undo one local move, return to your last decision against a bot, or withdraw a draw decision | <kbd>U</kbd> |
+| Open the New Game selector | <kbd>N</kbd> |
 | Agree to a draw or claim an available draw | <kbd>D</kbd> |
 | Promote to queen, rook, bishop or knight | <kbd>Q</kbd> · <kbd>R</kbd> · <kbd>B</kbd> · <kbd>N</kbd> |
 | Cancel a selection or close a dialog | <kbd>Esc</kbd> or right-click |
@@ -76,7 +88,7 @@ The game checks king safety before accepting a move. It detects checkmate and st
 | En passant | On the immediate reply to a two-square pawn advance, move your eligible pawn diagonally to the empty square the opposing pawn crossed. |
 | Promotion | Move a pawn to the last rank, then choose its new piece in the dialog. |
 
-**Draws by agreement or claim.** Once both players have moved, they can agree to a draw. The **Draw** button changes to **Claim** when the current position qualifies for threefold repetition or the 50-move rule.
+**Draws by agreement or claim.** Two local players can agree to a draw after both have moved. In either mode, **Claim** becomes available on your turn when the current position qualifies for threefold repetition or the 50-move rule.
 
 **Automatic draws.** Play ends at stalemate, fivefold repetition, the 75-move limit or insufficient material. Checkmate takes precedence over the move limit.
 
