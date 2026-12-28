@@ -91,16 +91,22 @@ class TestPygame(unittest.TestCase):
         from src.ui.app import App, pg
 
         cls.pg = pg
-        cls.layout = layout
+        cls.enabled = staticmethod(layout.enabled)
         cls.menu = setup
         cls.addClassCleanup(pg.quit)
         cls.addClassCleanup(graphics.font.cache_clear)
         cls.app = App()
+        cls.addClassCleanup(cls.app.archive.close)
 
     def setUp(self) -> None:
         self.addCleanup(self.app.stop_search)
         self.app.stop_drag()
         self.app.setup = None
+        self.app.library_page = None
+        self.app.replay = None
+        self.app.review = None
+        self.layout = self.app.layout
+        self.app.notice = ""
         self.app.match = Match(on_move=self.app.play_move_sound)
         self.app.view.scroll = 0
         self.app.view.hover = (-1, -1)
@@ -109,15 +115,89 @@ class TestPygame(unittest.TestCase):
         return self.layout.cell(SQ[square], self.app.match.flipped).center
 
     def mouse(self, event_type: int, point: tuple[int, int], button: int = 1) -> None:
-        rect = self.app.viewport()
-        x, y = point
-        width, height = self.layout.SIZE
-        pixel = rect.x + x * rect.w // width, rect.y + y * rect.h // height
-        self.app.handle(self.pg.event.Event(event_type, pos=pixel, button=button))
+        self.app.handle(self.pg.event.Event(event_type, pos=point, button=button))
 
     def click(self, point: tuple[int, int]) -> None:
         self.mouse(self.pg.MOUSEBUTTONDOWN, point)
         self.mouse(self.pg.MOUSEBUTTONUP, point)
+
+    def test_timed_rated_setup_and_confirmed_resignation(self) -> None:
+        self.app.setup = self.menu.GameSetup()
+        self.click(self.layout.control.center)
+        self.click(self.layout.rated.center)
+        self.app.render()
+        self.click(self.layout.start.center)
+        self.assertEqual(self.app.match.clock.control, "3+2")
+        self.assertTrue(self.app.match.rated)
+        self.click(self.layout.resign.center)
+        self.app.render()
+        self.click(self.layout.accept.center)
+        before = self.app.stats
+        self.app.update()
+        self.app.update()
+        self.assertLess(self.app.stats.rating, before.rating)
+        self.assertEqual(self.app.stats.rated_games, before.rated_games + 1)
+        self.assertEqual(self.app.match.status, GameStatus.RESIGNATION)
+        self.assertIsNone(self.app.match.clock.active)
+        self.app.render()
+
+    def test_library_pauses_clock_replays_and_resumes_latest(self) -> None:
+        self.app.match = Match(control="10+0")
+        play(self.app.match, "e2e4 d7d5 e4d5")
+        self.click(self.layout.library.center)
+        self.assertIsNone(self.app.match.clock.active)
+        self.app.render()
+        previous = self.app.match
+        self.click(self.layout.slots[0].center)
+        self.app.render()
+        self.app.key(self.pg.K_END)
+        self.assertEqual(self.app.replay.frame.game.to_fen(), previous.game.to_fen())
+        self.click(self.layout.playback["Prev"].center)
+        self.assertEqual(self.app.replay.ply, 2)
+        self.assertEqual(len(previous.moves), 3)
+        self.click(self.layout.resume.center)
+        self.assertIsNone(self.app.library_page)
+        self.assertEqual(self.app.match.game.to_fen(), previous.game.to_fen())
+        self.assertEqual(self.app.match.clock.active, Color.BLACK)
+        self.assertEqual(self.app.match.clock.snapshot(), previous.clock.snapshot())
+
+    def test_import_castle_copy_and_replay(self) -> None:
+        fen = "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 21"
+        self.app.setup = self.menu.GameSetup()
+        with patch.object(self.pg.scrap, "get_text", return_value=fen):
+            self.app.handle(self.pg.event.Event(self.pg.KEYDOWN, key=self.pg.K_v, mod=self.pg.KMOD_CTRL))
+        self.app.key(self.pg.K_RETURN)
+        self.assertIsNone(self.app.setup)
+        self.app.render()
+        self.click(self.layout.castle.center)
+        self.assertEqual(self.app.match.moves, ["O-O-O"])
+        self.app.render()
+        with patch.object(self.pg.scrap, "put_text") as copy:
+            self.click(self.layout.copy_fen.center)
+            copy.assert_called_once_with(self.app.match.game.to_fen())
+            self.click(self.layout.copy_pgn.center)
+            self.assertIn("21... O-O-O", copy.call_args.args[0])
+        self.app.key(self.pg.K_u)
+        self.app.key(self.pg.K_c)
+        self.assertEqual(self.app.match.moves, ["O-O-O"])
+
+    def test_clock_expiry_stops_bot_and_saves_result(self) -> None:
+        self.app.match = Match(control="5+0", difficulty=DifficultyLevel.EASY, bottom=Color.BLACK)
+        worker = Mock()
+        self.app.search = worker
+        self.app.match.clock.last -= 301
+        self.assertTrue(self.app.update())
+        worker.close.assert_called_once()
+        worker.poll.assert_not_called()
+        self.assertEqual(self.app.archive.load(self.app.match.game_id).result, "0-1")
+        self.assertIsNone(self.app.search)
+
+    def test_invalid_import_keeps_live_match(self) -> None:
+        previous = self.app.match
+        self.app.import_text("invalid")
+        self.assertIs(self.app.match, previous)
+        self.assertIsNone(self.app.library_page)
+        self.assertTrue(self.app.notice)
 
     def test_start_screen_previews_sides_and_requires_start(self) -> None:
         self.app.setup = self.menu.GameSetup()
@@ -126,11 +206,11 @@ class TestPygame(unittest.TestCase):
         self.app.key(self.pg.K_ESCAPE)
         self.assertIsNotNone(self.app.setup)
         self.assertIsNone(self.app.match.selected)
-        self.click(self.menu.MODES[False].center)
-        self.click(self.menu.SIDES[Color.BLACK].center)
+        self.click(self.layout.modes[False].center)
+        self.click(self.layout.sides[Color.BLACK].center)
         self.app.render()
         self.assertTrue(self.app.view.preview.flipped)
-        self.click(self.menu.START.center)
+        self.click(self.layout.start.center)
         self.assertIsNone(self.app.setup)
         self.assertTrue(self.app.match.flipped)
         self.assertIsNone(self.app.match.bot_color)
@@ -141,9 +221,9 @@ class TestPygame(unittest.TestCase):
         for level in DifficultyLevel:
             with self.subTest(level=level):
                 self.app.key(self.pg.K_n)
-                self.click(self.menu.MODES[True].center)
-                self.click(self.menu.LEVELS[level].center)
-                self.click(self.menu.SIDES[None].center)
+                self.click(self.layout.modes[True].center)
+                self.click(self.layout.levels[level].center)
+                self.click(self.layout.sides[None].center)
                 with patch("src.ui.setup.random.choice", return_value=Color.BLACK):
                     self.app.key(self.pg.K_RETURN)
                 match = self.app.match
@@ -189,7 +269,7 @@ class TestPygame(unittest.TestCase):
             self.app.update_bot()
             worker.return_value.close.assert_called_once()
         self.assertEqual(self.app.match.moves, ["e4", "e5"])
-        self.assertFalse(self.layout.enabled("draw", self.app.match))
+        self.assertFalse(self.enabled("draw", self.app.match))
         self.app.key(self.pg.K_u)
         self.assertEqual(self.app.match.moves, [])
         self.assertFalse(self.app.match.bot_turn)
@@ -267,9 +347,9 @@ class TestPygame(unittest.TestCase):
 
     def test_claim_draw_dialog_renders_and_confirms(self) -> None:
         play(self.app.match, "g1f3 g8f6 f3g1 f6g8 " * 2)
-        self.click(self.layout.BUTTONS["draw"].center)
+        self.click(self.layout.buttons["draw"].center)
         self.app.render()
-        self.click(self.layout.ACCEPT.center)
+        self.click(self.layout.accept.center)
         self.assertEqual(self.app.match.status, GameStatus.DRAW_THREEFOLD_REPETITION)
 
     def test_player_rows_flip_with_captures_and_stay_outside_board(self) -> None:
@@ -279,14 +359,14 @@ class TestPygame(unittest.TestCase):
         self.assertEqual(match.advantage(Color.BLACK), 0)
         self.assertEqual(match.captures[Color.WHITE], [PieceType.PAWN])
         self.assertEqual(match.captures[Color.BLACK], [])
-        top, bottom = self.layout.TOP_PLAYER, self.layout.BOTTOM_PLAYER
-        self.assertLess(top.bottom, self.layout.BOARD.top)
-        self.assertGreater(bottom.top, self.layout.BOARD.bottom)
+        top, bottom = self.layout.top_player, self.layout.bottom_player
+        self.assertLess(top.bottom, self.layout.board.top)
+        self.assertGreater(bottom.top, self.layout.board.bottom)
         self.app.render()
         canvas = self.app.view.surface
         before_top = canvas.subsurface(top).copy()
         before_bottom = canvas.subsurface(bottom).copy()
-        self.click(self.layout.BUTTONS["flip"].center)
+        self.click(self.layout.buttons["flip"].center)
         self.app.render()
         self.assertEqual(match.player_order, (Color.WHITE, Color.BLACK))
         for original, current in ((before_top, bottom), (before_bottom, top)):
@@ -294,7 +374,7 @@ class TestPygame(unittest.TestCase):
                              self.pg.image.tobytes(canvas.subsurface(current), "RGB"))
         self.click(top.center)
         self.assertIsNone(match.selected)
-        self.click(self.layout.BUTTONS["undo"].center)
+        self.click(self.layout.buttons["undo"].center)
         self.assertEqual(match.advantage(Color.WHITE), 0)
         self.assertEqual(match.captures[Color.WHITE], [])
 
@@ -313,10 +393,10 @@ class TestPygame(unittest.TestCase):
             for square in SQ.values():
                 center = self.layout.cell(square, flipped).center
                 self.assertEqual(self.layout.square_at(center, flipped), square)
-            self.assertIsNone(self.layout.square_at(self.layout.BOARD.bottomright, flipped))
+            self.assertIsNone(self.layout.square_at(self.layout.board.bottomright, flipped))
 
     def test_assets_and_legal_move_highlights(self) -> None:
-        self.assertEqual(len(self.app.view.images), 12)
+        self.assertEqual(len(self.app.view.assets.images), 12)
         self.app.render()
         canvas = self.app.view.surface
         before = canvas.copy()
@@ -331,7 +411,7 @@ class TestPygame(unittest.TestCase):
         self.assertEqual(self.app.match.headline, "Black to move")
 
     def test_flipped_drag_and_invalid_drop(self) -> None:
-        self.click(self.layout.BUTTONS["flip"].center)
+        self.click(self.layout.buttons["flip"].center)
         self.assertTrue(self.app.match.flipped)
         for dest in ("e5", "e4"):
             self.mouse(self.pg.MOUSEBUTTONDOWN, self.position("e2"))
@@ -354,21 +434,21 @@ class TestPygame(unittest.TestCase):
         self.app.key(self.pg.K_ESCAPE)
         self.assertIsNone(self.app.match.promotion)
         play(self.app.match, "b7a8")
-        self.click(self.layout.CHOICES[PieceType.KNIGHT].center)
+        self.click(self.layout.choices[PieceType.KNIGHT].center)
         self.assertEqual(self.app.match.moves[-1], "bxa8=N")
         self.assertEqual(self.app.match.captures[Color.WHITE], [PieceType.PAWN, PieceType.ROOK])
 
     def test_draw_then_new_game_selection(self) -> None:
-        self.click(self.layout.BUTTONS["draw"].center)
+        self.click(self.layout.buttons["draw"].center)
         self.assertIsNone(self.app.match.confirm)
         play(self.app.match, "d2d4 d7d5")
-        self.click(self.layout.BUTTONS["draw"].center)
+        self.click(self.layout.buttons["draw"].center)
         self.app.render()
-        self.click(self.layout.ACCEPT.center)
+        self.click(self.layout.accept.center)
         self.assertEqual(self.app.match.status, GameStatus.DRAW_AGREEMENT)
-        self.click(self.layout.BUTTONS["new"].center)
+        self.click(self.layout.buttons["new"].center)
         self.assertIsNotNone(self.app.setup)
-        self.click(self.menu.BACK.center)
+        self.click(self.layout.back.center)
         self.assertIsNone(self.app.setup)
         self.assertEqual(len(self.app.match.moves), 2)
         self.app.key(self.pg.K_n)
@@ -377,11 +457,12 @@ class TestPygame(unittest.TestCase):
         self.assertEqual(self.app.match.headline, "White to move")
 
     def test_history_scroll_and_undo(self) -> None:
-        play(self.app.match, "g1f3 g8f6 f3g1 f6g8 " * 3 + " b1c3 b8c6 d2d4 d7d5 e2e4 e7e5")
-        self.mouse(self.pg.MOUSEMOTION, self.layout.HISTORY.center)
+        play(self.app.match, "g1f3 g8f6 f3g1 f6g8 " * 3 + " b1c3 b8c6 a2a3 a7a6 h2h3 h7h6 d2d4 d7d5 e2e4 e7e5")
+        self.mouse(self.pg.MOUSEMOTION, self.layout.history.center)
         self.app.handle(self.pg.event.Event(self.pg.MOUSEWHEEL, y=3))
-        self.assertEqual(self.app.view.scroll, 1)
+        self.assertGreater(self.app.view.scroll, 0)
+        self.assertEqual(self.app.view.scroll, min(3, self.layout.max_scroll(len(self.app.match.moves))))
         self.app.render()
-        self.click(self.layout.BUTTONS["undo"].center)
+        self.click(self.layout.buttons["undo"].center)
         self.assertEqual(self.app.view.scroll, 0)
         self.assertEqual(self.app.match.moves[-1], "e4")

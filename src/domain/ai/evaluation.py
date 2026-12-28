@@ -1,7 +1,6 @@
 # src/domain/ai/evaluation.py
 from src.domain.board.position import Position
 from src.domain.games.game import Game
-from src.domain.games.move import GameStatus
 from src.domain.pieces.chess_piece import Color, PieceType
 
 PIECE_VALUES: dict[PieceType, float] = {
@@ -17,11 +16,11 @@ MATE_SCORE = 100_000.0
 
 
 def evaluate_white_perspective(game: Game) -> float:
-    status = game.status
-    if status == GameStatus.CHECKMATE:
-        return -MATE_SCORE if game.current_turn == Color.WHITE else MATE_SCORE
-    if status.is_game_over:
-        return 0.0
+    if game.is_game_over:
+        winner = game.winner
+        if winner is None:
+            return 0.0
+        return MATE_SCORE if winner == Color.WHITE else -MATE_SCORE
 
     score = 0.0
     for row in range(8):

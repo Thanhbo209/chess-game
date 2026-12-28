@@ -16,6 +16,9 @@ class GameStatus(Enum):
     DRAW_SEVENTY_FIVE_MOVE = auto()
     DRAW_FIVEFOLD_REPETITION = auto()
     DRAW_AGREEMENT = auto()
+    TIMEOUT = auto()
+    DRAW_TIMEOUT = auto()
+    RESIGNATION = auto()
 
     @property
     def is_game_over(self) -> bool:

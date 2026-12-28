@@ -1,13 +1,18 @@
 """State shared by mouse, keyboard and rendering. Chess rules live in Game."""
 
 from collections.abc import Callable
+from datetime import date
+from uuid import uuid4
 
 from src.domain.ai.chess_ai import MoveCandidate
 from src.domain.ai.difficulty import DIFFICULTY_PRESETS, DifficultyLevel
 from src.domain.board.position import Position
+from src.domain.games.clock import ChessClock
 from src.domain.games.game import Game
 from src.domain.games.move import GameStatus, Move
+from src.domain.games.notation import export_pgn, from_fen, result_of
 from src.domain.pieces.chess_piece import Color, PieceType
+from src.storage.archive import SavedGame
 
 LETTERS = {
     PieceType.KING: "K", PieceType.QUEEN: "Q", PieceType.ROOK: "R",
@@ -26,6 +31,7 @@ DRAW_NAMES = {
     GameStatus.DRAW_SEVENTY_FIVE_MOVE: "75-move rule",
     GameStatus.DRAW_FIVEFOLD_REPETITION: "Fivefold repetition",
     GameStatus.DRAW_AGREEMENT: "By agreement",
+    GameStatus.DRAW_TIMEOUT: "Time · insufficient material",
 }
 
 
@@ -72,9 +78,20 @@ class Match:
         *,
         difficulty: DifficultyLevel | None = None,
         bottom: Color = Color.WHITE,
+        rated: bool = False,
+        control: str = "Untimed",
+        game: Game | None = None,
     ) -> None:
         self.on_move = on_move
-        self.game = Game()
+        self.game = game if game is not None else Game()
+        self.game_id = uuid4().hex
+        self.source = "local"
+        self.played = date.today().strftime("%Y.%m.%d")
+        self.rated = rated and difficulty is not None
+        self.delta: int | None = None
+        self.clock = ChessClock(control)
+        self.times = [self.clock.snapshot()]
+        self.bottom = bottom
         self.flipped = bottom == Color.BLACK
         self.preset = DIFFICULTY_PRESETS[difficulty] if difficulty is not None else None
         self.bot_color = self.player_order[0] if self.preset else None
@@ -84,11 +101,55 @@ class Match:
         self.promotion: Position | None = None
         self.confirm: str | None = None
         self.refresh()
+        self.resume()
+
+    def resume(self) -> None:
+        if not self.status.is_game_over:
+            self.clock.start(self.game.current_turn)
+
+    def tick(self) -> bool:
+        if not self.clock.tick():
+            return False
+        self.game.flag_fall()
+        self.refresh()
+        return True
+
+    def pause(self) -> None:
+        self.tick()
+        self.clock.active = None
+
+    def pgn(self) -> str:
+        control = f"{self.clock.base}+{self.clock.increment}" if self.clock.base else "-"
+        return export_pgn(self.game, self.player_name(Color.WHITE), self.player_name(Color.BLACK),
+                          control, self.played)
+
+    def record(self) -> SavedGame:
+        return SavedGame(
+            self.game_id, self.pgn(), result_of(self.game), self.status.name,
+            self.preset.level.value if self.preset else "", self.bottom.value, self.rated,
+            self.clock.control, self.times.copy(), self.clock.snapshot(), len(self.moves), self.source,
+        )
+
+    def _long_castle(self) -> tuple[Position, Position] | None:
+        if self.bot_turn or self.status.is_game_over:
+            return None
+        row = 7 if self.game.current_turn == Color.WHITE else 0
+        origin, target = Position(row, 4), Position(row, 2)
+        right = "WQ" if row == 7 else "BQ"
+        if right in self.game.castling_rights and target in self.game.get_legal_moves(origin):
+            return origin, target
+        return None
+
+    def castle_long(self) -> None:
+        move = self.long_castle
+        if move and not self.confirm and not self.promotion:
+            self._move(*move)
 
     def refresh(self) -> None:
         self.cancel()
         self.bot_failed = False
         self.status = self.game.status
+        self.long_castle = self._long_castle()
         self.claims = self.game.claimable_draws
         self.checked = (
             self.game.board.find_king(self.game.current_turn)
@@ -118,7 +179,7 @@ class Match:
 
     @property
     def can_undo(self) -> bool:
-        return any(move.color != self.bot_color for move in self.game.history)
+        return not self.rated and any(move.color != self.bot_color for move in self.game.history)
 
     def player_name(self, color: Color) -> str:
         if self.preset is None:
@@ -129,10 +190,9 @@ class Match:
 
     @property
     def headline(self) -> str:
-        if self.status == GameStatus.CHECKMATE:
-            return "Black wins" if self.game.current_turn == Color.WHITE else "White wins"
         if self.status.is_game_over:
-            return "Draw"
+            winner = self.game.winner
+            return f"{winner.value.title()} wins" if winner else "Draw"
         if self.bot_turn:
             return "Bot error · R to retry" if self.bot_failed else "Thinking..."
         player = self.game.current_turn.value.title()
@@ -142,9 +202,13 @@ class Match:
     def detail(self) -> str:
         if self.status == GameStatus.CHECKMATE:
             return "Checkmate"
+        if self.status == GameStatus.TIMEOUT:
+            return "Time expired"
+        if self.status == GameStatus.RESIGNATION:
+            return "Resignation"
         if self.status in DRAW_NAMES:
             return DRAW_NAMES[self.status]
-        return f"Move {len(self.moves) // 2 + 1}"
+        return f"Move {self.game.fullmove_number}"
 
     def cancel(self) -> None:
         self.selected = None
@@ -179,12 +243,17 @@ class Match:
         self._move(move.origin, move.destination, move.promotion)
 
     def _move(self, origin: Position, dest: Position, promotion: PieceType | None = None) -> None:
+        if self.tick() or self.status.is_game_over:
+            return
         piece = self.game.board.get_piece(origin)
         assert piece is not None
         qualifier = disambiguation(self.game, origin, dest, piece.piece_type)
         record = self.game.make_move(origin, dest, promotion)
+        self.clock.finish_move(record.color)
+        self.times.append(self.clock.snapshot())
         self.refresh()
         self.moves.append(notation(record, qualifier, self.status))
+        self.resume()
         if self.on_move is not None:
             self.on_move()
 
@@ -201,17 +270,26 @@ class Match:
             keep = self.game.history[:-1]
             if self.game.history[-1].color == self.bot_color:
                 keep = keep[:-1]
-        game = Game()
+        game = from_fen(self.game.starting_fen)
         for move in keep:
             game.make_move(move.from_pos, move.to_pos, move.promotion_piece_type)
         self.game = game
         self.moves = self.moves[:len(keep)]
+        self.times = self.times[:len(keep) + 1]
+        self.clock.restore(self.times[-1])
         self.refresh()
+        self.resume()
 
     def accept(self) -> None:
-        if self.confirm == "draw":
+        if self.tick() or self.status.is_game_over:
+            return
+        if self.confirm == "resign":
+            self.game.resign(self.bottom if self.preset else self.game.current_turn)
+        elif self.confirm == "draw":
             if self.claims:
                 self.game.claim_draw(min(self.claims, key=lambda reason: reason.value))
             elif self.preset is None:
                 self.game.agree_draw()
         self.refresh()
+        if self.status.is_game_over:
+            self.clock.active = None

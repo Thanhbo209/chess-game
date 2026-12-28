@@ -1,54 +1,39 @@
-"""Shared drawing primitives, colors and cached Pygame assets."""
+"""Native-resolution drawing primitives. No screen-sized scaling or disk I/O per frame."""
 
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 
 import pygame as pg
 
 from src.domain.pieces.chess_piece import Color, PieceType
 
-from .layout import CELL, SIZE
+from . import theme as t
+from .layout import Layout
 
-PIECES = Path(__file__).resolve().parents[2] / "assets" / "pieces"
-
-BG = "#302e2b"
-CARD = "#262522"
-LINE = "#393835"
-TEXT = "#f7f7f6"
-MUTED = "#b8b7b4"
-GREEN = "#a7d963"
-LIGHT = "#ebecd0"
-DARK = "#779556"
+ASSETS = Path(__file__).resolve().parents[2] / "assets"
+FONTS = [(ASSETS / "fonts" / f"Inter-{face}.ttf").read_bytes() for face in ("Regular", "SemiBold")]
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=64)
 def font(size: int, bold: bool = False) -> pg.font.Font:
-    path = pg.font.match_font("segoeui,dejavusans,arial", bold=bold)
-    if path:
-        # Some Windows installations resolve Segoe UI to its Light variant.
-        regular = Path(path).with_name("segoeui.ttf")
-        if not bold and regular.exists():
-            path = str(regular)
-        return pg.font.Font(path, size)
-    return pg.font.SysFont(None, size + 3, bold)
+    return pg.font.Font(BytesIO(FONTS[bold]), size)
 
 
-def piece_images() -> dict[tuple[Color, PieceType], pg.Surface]:
-    return {
-        (color, kind): pg.image.load(str(PIECES / f"{color.value}_{kind.value}.png")).convert_alpha()
-        for color in Color for kind in PieceType
-    }
+@lru_cache(maxsize=512)
+def label(value: str, size: int, bold: bool, color: str) -> pg.Surface:
+    return font(size, bold).render(value, True, color)
 
 
-@lru_cache(maxsize=2)
-def marker(capture: bool) -> pg.Surface:
-    image = pg.Surface((320, 320), pg.SRCALPHA)
-    pg.draw.circle(image, (25, 35, 10, 85 if capture else 66),
-                   (160, 160), 152 if capture else 42, 22 if capture else 0)
-    return pg.transform.smoothscale(image, (CELL, CELL))
+@lru_cache(maxsize=16)
+def marker(capture: bool, size: int) -> pg.Surface:
+    image = pg.Surface((size * 2, size * 2), pg.SRCALPHA)
+    pg.draw.circle(image, t.MARKER, (size, size), round(size * (0.94 if capture else 0.25)),
+                   round(size * 0.12) if capture else 0)
+    return pg.transform.smoothscale(image, (size, size))
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=128)
 def icon(name: str, color: str, size: int) -> pg.Surface:
     # Supersample line icons for smooth edges at small sizes.
     img = pg.Surface((96, 96), pg.SRCALPHA)
@@ -89,58 +74,148 @@ def icon(name: str, color: str, size: int) -> pg.Surface:
         stroke((19, 15), (22, 17), (23, 21))
     elif name == "play":
         pg.draw.polygon(img, color, [(20, 8), (87, 48), (20, 88)])
-    elif name == "infinity":
-        stroke((12, 12), (8, 8), (5, 8), (2, 10), (2, 14), (5, 16), (8, 16),
-               (16, 8), (19, 8), (22, 10), (22, 14), (19, 16), (16, 16), (12, 12))
+    elif name in ("First", "Prev", "Next", "Last"):
+        left = name in ("First", "Prev")
+        a, b = (16, 9) if left else (8, 15)
+        stroke((a, 5), (b, 12), (a, 19))
+        if name in ("First", "Last"):
+            x = 5 if left else 19
+            stroke((x, 4), (x, 20))
+    elif name == "pause":
+        for x in (7, 14):
+            pg.draw.rect(img, color, (x * 4, 16, 13, 64))
+    elif name == "close":
+        stroke((5, 5), (19, 19))
+        stroke((5, 19), (19, 5))
+    elif name == "check":
+        stroke((4, 12), (10, 18), (21, 6))
+    elif name == "fullscreen":
+        for a, dx in ((4, 6), (20, -6)):
+            for b, dy in ((4, 6), (20, -6)):
+                stroke((a + dx, b), (a, b), (a, b + dy))
+    elif name == "clock":
+        pg.draw.circle(img, color, (48, 48), 39, 7)
+        stroke((12, 6), (12, 12), (17, 15))
+    elif name == "flag":
+        stroke((5, 22), (5, 3), (12, 3), (15, 5), (21, 5), (21, 15),
+               (15, 15), (12, 13), (5, 13))
+    elif name == "copy":
+        pg.draw.rect(img, color, (34, 32, 50, 56), 7, border_radius=8)
+        stroke((5, 16), (3, 16), (3, 3), (15, 3), (15, 5))
+    elif name == "import":
+        stroke((4, 15), (4, 20), (20, 20), (20, 15))
+        stroke((12, 2), (12, 15))
+        stroke((6, 9), (12, 15), (18, 9))
+    elif name == "restart":
+        pg.draw.arc(img, color, (13, 13, 72, 72), -2.65, 2.52, 8)
+        stroke((4, 2), (4, 8), (10, 8))
     return pg.transform.smoothscale(img, (size, size))
 
 
-class Canvas:
+class Assets:
     def __init__(self) -> None:
-        self.surface = pg.Surface(SIZE).convert()
-        self.images = piece_images()
-        self.sprites: dict[tuple[Color, PieceType, int], pg.Surface] = {}
-        self.hover = (-1, -1)
+        self.images: dict[tuple[Color, PieceType], bytes] = {}
+        for color in Color:
+            for kind in PieceType:
+                letter = "N" if kind == PieceType.KNIGHT else kind.name[0]
+                path = ASSETS / "chessnut" / f"{color.value[0]}{letter}.svg"
+                self.images[color, kind] = path.read_bytes()
+        self.sprites: dict[tuple[Color, PieceType, int, bool], pg.Surface] = {}
 
-    def sprite(self, color: Color, kind: PieceType, size: int) -> pg.Surface:
-        key = color, kind, size
+    def sprite(self, color: Color, kind: PieceType, size: int, outline: bool = False) -> pg.Surface:
+        # One square SVG theme per Assets instance. Each size starts from vector data.
+        key = color, kind, size, outline
         if key not in self.sprites:
-            image = self.images[color, kind]
-            bounds = image.get_bounding_rect(min_alpha=25)
-            scale = size / 256 if kind == PieceType.KING else size / 232
-            target = (round(bounds.width * scale), round(bounds.height * scale))
-            self.sprites[key] = pg.transform.smoothscale(image.subsurface(bounds), target)
+            source = BytesIO(self.images[color, kind])
+            n = size * (3 if outline else 2)
+            image = pg.image.load_sized_svg(source, (n, n))
+            if outline:
+                mask = pg.mask.from_surface(image).to_surface(setcolor=t.WHITE_TILE, unsetcolor=None)
+                under = pg.Surface((n, n), pg.SRCALPHA)
+                d = max(2, n // 24)
+                for offset in ((0, d), (0, -d), (d, 0), (-d, 0)):
+                    under.blit(mask, offset)
+                under.blit(image, (0, 0))
+                image = under
+            self.sprites[key] = pg.transform.smoothscale(image, (size, size))
         return self.sprites[key]
 
-    def piece(self, color: Color, kind: PieceType, size: int, x: int, y: int) -> None:
-        sprite = self.sprite(color, kind, size)
-        self.surface.blit(sprite, sprite.get_rect(center=(x, y)))
 
-    def text(self, value: str, x: int, y: int, size: int = 16, color: str = TEXT,
-             bold: bool = False, anchor: str = "midleft") -> None:
-        img = font(size, bold).render(value, True, color)
-        self.surface.blit(img, img.get_rect(**{anchor: (x, y)}))
+class Canvas:
+    def __init__(self, surface: pg.Surface) -> None:
+        self.assets = Assets()
+        self.surface = surface
+        self.layout = Layout(surface.size)
+        self.hover = (-1, -1)
+        self.pressed: tuple[int, int] | None = None
 
-    def box(self, rect: pg.Rect, fill: str, radius: int, border: str | None = None) -> None:
-        pg.draw.rect(self.surface, fill, rect, border_radius=radius)
+    def resize(self, surface: pg.Surface) -> None:
+        self.surface = surface
+        if self.layout.size != surface.size:
+            self.layout = Layout(surface.size)
+            self.assets.sprites.clear()
+            self.pressed = None
+
+    def px(self, size: float) -> int:
+        return self.layout.px(size)
+
+    def piece(self, color: Color, kind: PieceType, size: int, x: int, y: int,
+              *, outline: bool = False) -> None:
+        sprite = self.assets.sprite(color, kind, size, outline)
+        self.surface.blit(sprite, sprite.get_rect(center=(x, y)), special_flags=pg.BLEND_ALPHA_SDL2)
+
+    def text(self, value: str, x: int, y: int, size: int = t.BODY, color: str = t.TEXT,
+             bold: bool = False, anchor: str = "midleft", *, limit: int | None = None) -> pg.Rect:
+        pixels = self.px(size)
+        if limit is not None:
+            face = font(pixels, bold)
+            if face.size(value)[0] > limit:
+                value = value[:max(0, limit // max(1, pixels // 6))]
+                while value and face.size(value + "…")[0] > limit:
+                    value = value[:-1]
+                value += "…"
+        image = label(value, pixels, bold, color)
+        rect = image.get_rect(**{anchor: (x, y)})
+        self.surface.blit(image, rect)
+        return rect
+
+    def box(self, rect: pg.Rect, fill: str, radius: int = t.SMALL, border: str | None = None) -> None:
+        pg.draw.rect(self.surface, fill, rect, border_radius=self.px(radius))
         if border:
-            pg.draw.rect(self.surface, border, rect, 1, border_radius=radius)
+            pg.draw.rect(self.surface, border, rect, max(1, self.px(1)), border_radius=self.px(radius))
 
-    def button(self, rect: pg.Rect, label: str, name: str = "", primary: bool = False,
-               active: bool = True) -> None:
-        hovering = rect.collidepoint(self.hover) and active
+    def fill(self, rect: pg.Rect, active: bool = True, primary: bool = False,
+             selected: bool = False, flat: bool = False) -> str:
+        if not active:
+            return t.CARD
+        if rect.collidepoint(self.hover):
+            if self.pressed and rect.collidepoint(self.pressed):
+                return t.GREEN_DOWN if primary else t.PRESSED
+            return t.GREEN_HOVER if primary else t.HOVER
         if primary:
-            self.box(rect.move(0, 4), "#58852e", 8)
-            self.box(rect, "#97cb56" if hovering else "#80ad42", 8)
-        else:
-            self.box(rect, "#555450" if hovering else "#403f3b" if active else LINE, 7)
-        color = TEXT if active else "#979591"
-        size = 20 if primary else 15
-        gap = 27 if name else 0
-        width = font(size, True).size(label)[0] + gap
+            return t.GREEN
+        if selected:
+            return t.TINT
+        return t.CARD if flat else t.CONTROL
+
+    def button(self, rect: pg.Rect, text: str, name: str = "", primary: bool = False,
+               active: bool = True, *, selected: bool = False, size: int = t.BODY,
+               flat: bool = False) -> None:
+        self.box(rect, self.fill(rect, active, primary, selected, flat), t.BUTTON,
+                 t.GREEN if selected and active else None)
+        ink = t.MUTED if not active else t.INK if primary else t.TEXT
+        if primary:
+            size = t.SECTION
+        weight = primary or selected
+        gap = self.px(22) if name and text else 0
+        width = font(self.px(size), weight).size(text)[0] + gap
+        while size > 11 and width > rect.w - self.px(8):
+            size -= 1
+            width = font(self.px(size), weight).size(text)[0] + gap
         x = rect.centerx - width // 2
         if name:
-            self.surface.blit(icon(name, color, 19), (x, rect.centery - 9))
-        if primary:
-            self.text(label, x + gap, rect.centery + 1, size, "#608332", True)
-        self.text(label, x + gap, rect.centery - 1, size, color, True)
+            image = icon(name, ink, self.px(17 if text else 19))
+            center = (x + self.px(8), rect.centery) if text else rect.center
+            self.surface.blit(image, image.get_rect(center=center))
+        if text:
+            self.text(text, x + gap, rect.centery, size, ink, weight)

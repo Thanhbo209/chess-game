@@ -56,12 +56,15 @@ class Game:
         castling_rights: Set[str] = frozenset(),
         en_passant_target: Position | None = None,
         halfmove_clock: int = 0,
+        fullmove_number: int = 1,
     ) -> Game:
         """Start a fresh history from a supplied position, e.g. an endgame puzzle."""
         if not isinstance(turn, Color) or not ALL_RIGHTS.issuperset(castling_rights):
             raise ValueError("Invalid turn or castling rights")
         if type(halfmove_clock) is not int or halfmove_clock < 0:
             raise ValueError("The halfmove clock must be a non-negative integer")
+        if type(fullmove_number) is not int or fullmove_number < 1:
+            raise ValueError("The fullmove number must be positive")
         for castle in CASTLES:
             if castle.right not in castling_rights:
                 continue
@@ -93,7 +96,7 @@ class Game:
                 raise ValueError(f"Expected one {color.value} king")
         game = cls()
         game._board = board
-        game._begin(turn, frozenset(castling_rights), en_passant_target, halfmove_clock)
+        game._begin(turn, frozenset(castling_rights), en_passant_target, halfmove_clock, fullmove_number)
         return game
 
     def _begin(
@@ -102,15 +105,49 @@ class Game:
         rights: frozenset[str],
         target: Position | None,
         clock: int,
+        fullmove: int = 1,
     ) -> None:
         self._current_turn = turn
         self._castling_rights = rights
         self._en_passant_target = target
         self._halfmove_clock = clock
+        self._fullmove_number = fullmove
+        self._winner: Color | None = None
         self._status: GameStatus | None = None
         self._history.clear()
         self._position_counts.clear()
         self._position_counts[self._position_key()] = 1
+        self._starting_fen = self.to_fen()
+
+    @property
+    def starting_fen(self) -> str:
+        return self._starting_fen
+
+    @property
+    def fullmove_number(self) -> int:
+        return self._fullmove_number
+
+    def to_fen(self) -> str:
+        """Keep the passed square after every double push, even when no capture exists."""
+        ranks = []
+        for row in self.board.board:
+            rank = ""
+            empty = 0
+            for piece in row:
+                if piece is None:
+                    empty += 1
+                    continue
+                if empty:
+                    rank += str(empty)
+                    empty = 0
+                symbol = "N" if piece.piece_type == PieceType.KNIGHT else piece.piece_type.name[0]
+                rank += symbol if piece.color == Color.WHITE else symbol.lower()
+            ranks.append(rank + (str(empty) if empty else ""))
+        turn = "w" if self.current_turn == Color.WHITE else "b"
+        flags = {"WK": "K", "WQ": "Q", "BK": "k", "BQ": "q"}
+        rights = "".join(flag for key, flag in flags.items() if key in self.castling_rights)
+        return (f"{'/'.join(ranks)} {turn} {rights or '-'} {self.en_passant_target or '-'} "
+                f"{self.halfmove_clock} {self.fullmove_number}")
 
     def reset(self) -> None:
         self.start_game()
@@ -171,9 +208,30 @@ class Game:
 
     @property
     def winner(self) -> Color | None:
+        if self._winner is not None:
+            return self._winner
         if self.status != GameStatus.CHECKMATE:
             return None
         return Color.BLACK if self._current_turn == Color.WHITE else Color.WHITE
+
+    def resign(self, color: Color) -> None:
+        if self.is_game_over or not isinstance(color, Color):
+            raise InvalidMoveError("Cannot resign in this position")
+        self._winner = Color.BLACK if color == Color.WHITE else Color.WHITE
+        self._status = GameStatus.RESIGNATION
+
+    def flag_fall(self) -> None:
+        """The side to move ran out of time. A bare king cannot win on time."""
+        import chess
+
+        if self.is_game_over:
+            raise InvalidMoveError("The game has ended")
+        opponent = Color.BLACK if self.current_turn == Color.WHITE else Color.WHITE
+        if chess.Board(self.to_fen()).has_insufficient_material(opponent == Color.WHITE):
+            self._status = GameStatus.DRAW_TIMEOUT
+        else:
+            self._winner = opponent
+            self._status = GameStatus.TIMEOUT
 
     def get_legal_moves(self, origin: Position) -> list[Position]:
         piece = self._board.get_piece(origin)
@@ -266,6 +324,8 @@ class Game:
             is_en_passant=en_passant,
         )
         self._history.append(record)
+        if piece.color == Color.BLACK:
+            self._fullmove_number += 1
         self._current_turn = Color.BLACK if piece.color == Color.WHITE else Color.WHITE
         self._position_counts[self._position_key()] += 1
         return record

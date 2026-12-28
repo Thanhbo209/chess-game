@@ -1,267 +1,210 @@
-"""Local chess board, player strips, move history and dialogs."""
+"""Compose setup, active game and replay from the same board and move list."""
 
 import pygame as pg
 
-from src.domain.ai.difficulty import DIFFICULTY_PRESETS
-from src.domain.board.position import Position
-from src.domain.pieces.chess_piece import Color, PieceType
+from src.domain.ai.difficulty import DIFFICULTY_PRESETS, DifficultyLevel
+from src.domain.pieces.chess_piece import Color
+from src.storage.archive import Stats
 
-from .graphics import (
-    BG,
-    CARD,
-    DARK,
-    GREEN,
-    LIGHT,
-    MUTED,
-    TEXT,
-    Canvas,
-    icon,
-    marker,
-)
-from .layout import (
-    ACCEPT,
-    BOARD,
-    BOTTOM_PLAYER,
-    BUTTONS,
-    CANCEL,
-    CELL,
-    CHOICES,
-    DIALOG,
-    HISTORY,
-    ROW_HEIGHT,
-    ROWS,
-    SIDEBAR,
-    SIZE,
-    TOP_PLAYER,
-    cell,
-    enabled,
-    max_scroll,
-    square_at,
-)
-from .match import DRAW_NAMES, MATERIAL, Match
+from . import theme as t
+from .board_view import BoardRenderer
+from .graphics import Canvas
+from .layout import enabled
+from .library import Replay
+from .match import DRAW_NAMES, Match
 from .setup import GameSetup, draw_setup
-
-WHITE, BLACK = Color.WHITE, Color.BLACK
 
 
 class View(Canvas):
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, surface: pg.Surface) -> None:
+        super().__init__(surface)
         self.scroll = 0
         self.preview = Match()
-        self.corners = pg.Surface(BOARD.size, pg.SRCALPHA)
-        self.corners.fill(BG)
-        pg.draw.rect(self.corners, (0, 0, 0, 0), self.corners.get_rect(), border_radius=6)
-        self.capture_images = {
-            (color, kind): self.capture_image(color, kind)
-            for color in Color for kind in PieceType if kind != PieceType.KING
-        }
+        self.board = BoardRenderer(self)
 
-    def capture_image(self, color: Color, kind: PieceType) -> pg.Surface:
-        """Outline dark pieces so their shapes stay visible on the charcoal background."""
-        if color == WHITE:
-            return self.sprite(color, kind, 26)
-        sprite = self.sprite(color, kind, 78)
-        outline = pg.mask.from_surface(sprite).to_surface(
-            setcolor="#c4c1b9", unsetcolor=(0, 0, 0, 0)
-        )
-        image = pg.Surface((sprite.width + 6, sprite.height + 6), pg.SRCALPHA)
-        for pos in ((0, 3), (6, 3), (3, 0), (3, 6), (1, 1), (5, 5), (1, 5), (5, 1)):
-            image.blit(outline, pos)
-        image.blit(sprite, (3, 3))
-        return pg.transform.smoothscale(image, (image.width // 3, image.height // 3))
+    def chrome(self, title: str, *, back: bool = False, setup: bool = False) -> None:
+        layout = self.layout
+        self.surface.fill(t.BG)
+        self.box(layout.panel, t.CARD, t.PANEL)
+        x = layout.header.x
+        if back:
+            self.button(layout.back, "", "close")
+            x = layout.back.right + self.px(8)
+        self.text(title, x, layout.header.centery, t.HEADING, bold=True)
+        self.button(layout.library, "Library & stats", "history", size=t.META)
+        if setup:
+            self.button(layout.paste_setup, "Paste FEN / PGN", "import")
+        else:
+            self.button(layout.copy_fen, "Copy FEN", "copy", size=t.META)
+            self.button(layout.copy_pgn, "Copy PGN", "copy", size=t.META)
+        self.button(layout.fullscreen, "", "fullscreen")
 
-    def selection(self, setup: GameSetup) -> pg.Surface:
-        self.surface.fill(BG)
-        self.preview.flipped = setup.side == BLACK
-        self.board(self.preview, False, interactive=False)
-        top, bottom = self.preview.player_order
+    def selection(self, setup: GameSetup, stats: Stats) -> None:
+        self.chrome("New game", back=setup.resumable, setup=True)
+        self.preview.flipped = setup.side == Color.BLACK
+        self.board.draw(self.preview)
         preset = DIFFICULTY_PRESETS[setup.level]
-        opponent = f"{preset.name}  ({preset.rating})" if setup.vs_bot else "Player 2"
-        player = "You" if setup.vs_bot else "Player 1"
-        for bar, color, name in ((TOP_PLAYER, top, opponent), (BOTTOM_PLAYER, bottom, player)):
-            self.avatar(bar, color, False)
-            self.text(name, bar.left + 62, bar.centery, 19, TEXT, True)
-            side = color.value.title() if setup.side else "Random"
-            self.text(side, bar.right - 2, bar.centery, 16, MUTED, anchor="midright")
+        top, bottom = self.preview.player_order
+        self.board.player(self.preview, top, self.layout.top_player,
+                          preset.name if setup.vs_bot else "Player 2", preset.rating if setup.vs_bot else None)
+        self.board.player(self.preview, bottom, self.layout.bottom_player,
+                          "You" if setup.vs_bot else "Player 1", stats.rating if setup.vs_bot else None)
         draw_setup(self, setup)
-        return self.surface
 
-    def draw(self, match: Match, dragging: bool = False) -> pg.Surface:
-        self.surface.fill(BG)
-        self.board(match, dragging, interactive=not match.bot_turn)
-        top, bottom = match.player_order
-        self.player(match, top, TOP_PLAYER)
-        self.player(match, bottom, BOTTOM_PLAYER)
-        self.sidebar(match)
+    def draw(self, match: Match, stats: Stats, dragging: bool = False,
+             review: Replay | None = None) -> None:
+        layout = self.layout
+        mode = "vs Computer" if match.preset else "Local game"
+        self.chrome("Game over" if match.status.is_game_over else mode)
+        frame = review.frame if review else match
+        frame.flipped = match.flipped
+        self.board.draw(frame, live=not review, dragging=dragging,
+                        interactive=not (match.bot_turn or review or match.status.is_game_over))
+        for color, bar in zip(match.player_order, (layout.top_player, layout.bottom_player), strict=True):
+            user = match.bottom == color
+            name = "Player 1" if user else "Player 2"
+            rating = None
+            if match.preset:
+                name = "You" if user else match.preset.name
+                rating = stats.rating if user else match.preset.rating
+            self.board.player(frame, color, bar, name, rating,
+                              active=not match.status.is_game_over and color == match.game.current_turn,
+                              seconds=match.clock.remaining[color] if match.clock.base else None,
+                              delta=match.delta if user else None)
+        ply = review.ply if review else len(match.moves)
+        headline, detail = match.headline, match.detail
+        if review:
+            headline, detail = "Reviewing moves", f"{ply} of {len(match.moves)}"
+        control = ("Rated  ·  " if match.rated else "") + match.clock.control
+        if match.bot_failed:
+            headline, detail = "Bot unavailable", "Press R to retry"
+        self.history(match, ply, headline, detail, control)
+        self.navigation(layout.navigation, ply, len(match.moves))
+        for key, text in (("undo", "Undo"), ("draw", "Claim" if match.claims else "Draw"), ("flip", "Flip")):
+            self.button(layout.buttons[key], text, key, active=enabled(key, match) and (not review or key == "flip"))
+        if match.status.is_game_over:
+            self.button(layout.again, "Play again", "restart")
+            self.button(layout.review, "Replay", "play")
+        else:
+            self.button(layout.restart, "Restart", "restart", active=not review)
+            self.button(layout.castle, "O-O-O", active=bool(match.long_castle) and not review)
+            self.button(layout.resign, "Resign", "flag", active=not review)
+        self.button(layout.start, "Return to game" if review else "New game",
+                    "Last" if review else "new", primary=True)
         if dragging and match.selected:
             piece = match.game.board.get_piece(match.selected)
             if piece:
-                self.piece(piece.color, piece.piece_type, CELL, *self.hover)
+                self.piece(piece.color, piece.piece_type, layout.cell_size, *self.hover)
         if match.promotion or match.confirm:
             self.dialog(match)
-        return self.surface
 
-    def board(self, match: Match, dragging: bool, *, interactive: bool) -> None:
-        self.box(BOARD.move(0, 3), "#22211f", 6)
-        last = match.game.history[-1] if match.moves else None
-        hover = square_at(self.hover, match.flipped) if interactive else None
-        for row, pieces in enumerate(match.game.board.board):
-            for col, piece in enumerate(pieces):
-                pos = Position(row, col)
-                rect = cell(pos, match.flipped)
-                dark = (row + col) % 2
-                fill = DARK if dark else LIGHT
-                if last and pos in (last.from_pos, last.to_pos):
-                    fill = "#baca44" if dark else "#f6f681"
-                if pos == match.selected:
-                    fill = "#b4ca3d" if dark else "#f3f457"
-                if pos == match.checked:
-                    fill = "#df7965"
-                pg.draw.rect(self.surface, fill, rect)
-                if pos == hover and (pos in match.targets or (
-                    piece and piece.color == match.game.current_turn and not match.status.is_game_over
-                )):
-                    pg.draw.rect(self.surface, "#fffbcc", rect, 3)
-                if piece and not (dragging and pos == match.selected):
-                    self.piece(piece.color, piece.piece_type, CELL - 2, *rect.center)
-                if pos in match.targets:
-                    capture = piece is not None
-                    if pos == match.game.en_passant_target and match.selected:
-                        moving = match.game.board.get_piece(match.selected)
-                        capture = bool(moving and moving.piece_type == PieceType.PAWN)
-                    self.surface.blit(marker(capture), rect)
-                ink = LIGHT if dark else "#627d44"
-                if rect.left == BOARD.left:
-                    self.text(str(8 - row), rect.left + 5, rect.top + 10, 13, ink, True)
-                if rect.bottom == BOARD.bottom:
-                    self.text(str(pos)[0], rect.right - 5, rect.bottom - 11, 13, ink,
-                              True, anchor="midright")
-        # Mask the four outside corners without adding seams between squares.
-        self.surface.blit(self.corners, BOARD)
+    def replay(self, replay: Replay, stats: Stats) -> None:
+        self.chrome("Replay")
+        layout, frame, record = self.layout, replay.frame, replay.record
+        self.board.draw(frame)
+        length = len(replay.line.moves)
+        for color, bar in zip(frame.player_order, (layout.top_player, layout.bottom_player), strict=True):
+            name = replay.line.white if color == Color.WHITE else replay.line.black
+            rating = None
+            if record.level:
+                preset = DIFFICULTY_PRESETS[DifficultyLevel(record.level)]
+                name = "You" if color == frame.bottom else preset.name
+                rating = stats.rating if color == frame.bottom else preset.rating
+            time = None
+            if record.control != "Untimed":
+                times = record.remaining if replay.ply == length else record.times[replay.ply]
+                time = times[color == Color.BLACK]
+            if name == "?" or not record.level and record.source == "local":
+                name = "Player 1" if color == frame.bottom else "Player 2"
+            self.board.player(frame, color, bar, name, rating, seconds=time)
+        title = "In progress" if replay.resumable else record.result
+        reason = record.reason.replace("_", " ").capitalize()
+        if replay.resumable:
+            reason = "Resume from the latest move"
+        self.history(frame, replay.ply, title, reason, record.control, replay.line.san)
+        self.navigation(layout.playback, replay.ply, length, replay.playing)
+        self.text(f"Position {replay.ply} of {length}", layout.inner.centerx, layout.buttons["draw"].centery,
+                  t.META, t.SECONDARY, anchor="center")
+        if replay.resumable:
+            self.button(layout.resume, "Resume game", primary=True)
+        self.button(layout.return_button, "Back to library")
 
-    def avatar(self, bar: pg.Rect, color: Color, active: bool) -> None:
-        avatar = pg.Rect(bar.x, bar.y, bar.h, bar.h)
-        if active:
-            self.box(avatar.inflate(6, 6), GREEN, 8)
-            self.box(avatar.inflate(2, 2), BG, 7)
-        self.box(avatar, "#96b470" if color == WHITE else "#e5b267", 6)
-        self.piece(color, PieceType.KNIGHT, 48, *avatar.center)
+    def navigation(self, buttons: dict[str, pg.Rect], ply: int, count: int, playing: bool = False) -> None:
+        for name, rect in buttons.items():
+            if name == "Play":
+                self.button(rect, "", "pause" if playing else "play", active=count > 0)
+            else:
+                active = ply > 0 if name in ("First", "Prev") else ply < count
+                self.button(rect, "", name, active=active)
 
-    def player(self, match: Match, color: Color, bar: pg.Rect) -> None:
-        active = not match.status.is_game_over and color == match.game.current_turn
-        self.avatar(bar, color, active)
-        x = bar.left + 62
-        taken = match.captures[color]
-        lead = match.advantage(color)
-        name_y = bar.y + 10 if taken or lead else bar.centery - 1
-        self.text(match.player_name(color), x, name_y, 19, TEXT, True)
-        enemy = BLACK if color == WHITE else WHITE
-        previous = None
-        for kind in sorted(taken, key=MATERIAL.__getitem__):
-            if previous and kind != previous:
-                x += 8
-            image = self.capture_images[enemy, kind]
-            self.surface.blit(image, image.get_rect(midleft=(x, bar.bottom - 10)))
-            previous = kind
-            x += 13
-        if lead:
-            self.text(f"+{lead}", x + (12 if taken else 0), bar.bottom - 11, 15, MUTED, True)
-
-        if active:
-            badge = pg.Rect(bar.right - 167, bar.y + 4, 167, 40)
-            fill, ink = ("#f5f4f0", "#302e2b") if color == WHITE else ("#1c1b19", TEXT)
-            self.box(badge, fill, 6)
-            dot = "#da5543" if match.checked else "#83b347"
-            pg.draw.circle(self.surface, dot, (badge.left + 17, badge.centery), 5)
-            size = 14 if match.bot_failed else 16
-            self.text(match.headline, badge.centerx + 8, badge.centery - 1, size, ink, True, "center")
-        elif match.status.is_game_over:
-            winner = match.game.winner
-            score = "½" if winner is None else "1" if color == winner else "0"
-            self.text(score, bar.right - 10, bar.centery, 24, TEXT, True, "midright")
-
-    def sidebar(self, match: Match) -> None:
-        self.box(SIDEBAR, CARD, 12)
-        x, y = SIDEBAR.left, SIDEBAR.top
-        self.piece(BLACK, PieceType.PAWN, 39, x + 30, y + 31)
-        self.piece(WHITE, PieceType.PAWN, 40, x + 43, y + 36)
-        self.text("vs Bot" if match.preset else "Local Play", x + 67, y + 32, 22, TEXT, True)
-        self.surface.blit(icon("infinity", MUTED, 22), (SIDEBAR.right - 108, y + 23))
-        self.text("Untimed", SIDEBAR.right - 19, y + 33, 15, MUTED, True, "midright")
-        self.history(match)
-        for name, label in (("undo", "Undo"), ("draw", "Claim" if match.claims else "Draw"),
-                            ("flip", "Flip"), ("new", "New Game")):
-            self.button(BUTTONS[name], label, name, name == "new", enabled(name, match))
-
-    def history(self, match: Match) -> None:
-        x, y = HISTORY.topleft
-        pg.draw.rect(self.surface, "#201f1d", HISTORY)
-        self.surface.blit(icon("history", GREEN, 19), (x + 20, y + 16))
-        self.text("Moves", x + 50, y + 24, 17, TEXT, True)
-        if not match.status.is_game_over:
-            self.text(match.detail, HISTORY.right - 20, y + 24, 14, MUTED, anchor="midright")
-
-        if not match.moves:
-            cx, cy = HISTORY.center
-            pg.draw.circle(self.surface, "#383933", (cx, cy - 16), 62)
-            self.piece(BLACK, PieceType.ROOK, 65, cx - 38, cy - 11)
-            self.piece(BLACK, PieceType.BISHOP, 69, cx + 37, cy - 15)
-            self.piece(WHITE, PieceType.KNIGHT, 86, cx, cy - 15)
-            title = "Bot to move" if match.bot_turn else "White plays first"
-            self.text(title, cx, cy + 51, 19, TEXT, True, "center")
-            tip = "Choose a highlighted square" if match.targets else "Click or drag a piece to begin"
-            if match.bot_turn:
-                tip = "Press R to try again" if match.bot_failed else "Waiting for the opening move"
-            self.text(tip, cx, cy + 81, 15, MUTED, anchor="center")
-            return
-
-        count = (len(match.moves) + 1) // 2
-        maximum = max_scroll(len(match.moves))
+    def history(self, match: Match, ply: int, title: str, detail: str, control: str,
+                moves: tuple[str, ...] | None = None) -> None:
+        layout, p = self.layout, self.px
+        area = layout.inner
+        self.text(title, area.x, area.y + p(12), t.SECTION, bold=True)
+        self.text(detail, area.x, area.y + p(37), t.META, t.SECONDARY)
+        self.text(control, area.right, area.y + p(12), t.META, t.SECONDARY, anchor="midright")
+        y = area.y + p(57)
+        pg.draw.line(self.surface, t.LINE, (area.x, y), (area.right, y))
+        values = moves if moves is not None else match.moves
+        fields = match.game.starting_fen.split()
+        offset = int(fields[1] == "b")
+        count = (len(values) + offset + 1) // 2
+        maximum = layout.max_scroll(len(values) + offset)
         self.scroll = min(self.scroll, maximum)
         start = maximum - self.scroll
-        for row in range(start, min(start + ROWS, count)):
-            line = pg.Rect(x, y + 51 + (row - start) * ROW_HEIGHT, HISTORY.w, ROW_HEIGHT)
+        num = p(48)
+        width = (area.w - num - p(6)) // 2
+        self.text("Move", area.x, y + p(18), 12, t.SECONDARY)
+        for index, name in enumerate(("White", "Black")):
+            self.text(name, area.x + num + width * index + p(10), y + p(18), 12, t.SECONDARY)
+        if not values:
+            hint = "Waiting for the opening move" if match.bot_turn else "No moves yet"
+            self.text(hint, *layout.history.center, t.BODY, t.SECONDARY, anchor="center")
+        for row in range(start, min(start + layout.rows, count)):
+            line = layout.row(layout.history.top + (row - start) * layout.row_height, layout.row_height)
             if row % 2 == 0:
-                pg.draw.rect(self.surface, "#2b2a27", line)
-            self.text(f"{row + 1}.", x + 49, line.centery, 15, MUTED, anchor="midright")
+                self.box(line, t.BG, 0)
+            self.text(f"{row + int(fields[5])}.", area.x + num - p(10), line.centery,
+                      t.META, t.SECONDARY, anchor="midright")
             for side in (0, 1):
-                index = 2 * row + side
-                if index >= len(match.moves):
+                index = 2 * row + side - offset
+                if not 0 <= index < len(values):
                     continue
-                column = x + 70 + side * 124
-                latest = index == len(match.moves) - 1
-                if latest:
-                    self.box(pg.Rect(column - 9, line.y + 4, 112, ROW_HEIGHT - 8), "#455536", 5)
-                self.text(match.moves[index], column, line.centery, 17, TEXT, latest)
+                rect = pg.Rect(area.x + num + width * side, line.top, width, line.h)
+                current = index == ply - 1
+                if current:
+                    self.box(rect, t.TINT, 0)
+                    pg.draw.rect(self.surface, t.GREEN, (rect.x, rect.y, p(3), rect.h))
+                self.text(values[index], rect.x + p(10), rect.centery, t.BODY, bold=current)
         if maximum:
-            track = ROW_HEIGHT * ROWS
-            height = max(14, track * ROWS // count)
-            offset = (track - height) * start // maximum
-            self.box(pg.Rect(HISTORY.right - 7, y + 51 + offset, 4, height), "#76736d", 2)
-        if match.status.is_game_over:
-            self.text(match.headline, x + 18, HISTORY.bottom - 32, 19, GREEN, True)
-            self.text(match.detail, HISTORY.right - 18, HISTORY.bottom - 32, 14, TEXT, anchor="midright")
+            height = max(p(12), layout.history.h * layout.rows // count)
+            y = layout.history.y + (layout.history.h - height) * start // maximum
+            self.box(pg.Rect(area.right - p(4), y, p(4), height), t.MUTED)
 
     def dialog(self, match: Match) -> None:
-        veil = pg.Surface(SIZE, pg.SRCALPHA)
-        veil.fill((0, 0, 0, 160))
-        self.surface.blit(veil, (0, 0))
-        self.box(DIALOG, CARD, 14, "#575550")
-        cx, y = DIALOG.centerx, DIALOG.top
+        layout, p = self.layout, self.px
+        self.surface.fill(t.DIM, special_flags=pg.BLEND_RGB_MULT)
+        self.box(layout.dialog, t.CARD, t.PANEL, t.LINE)
+        cx, y = layout.dialog.centerx, layout.dialog.top
         if match.promotion:
-            self.text("Promote pawn", cx, y + 42, 25, TEXT, True, "center")
-            for kind, rect in CHOICES.items():
-                self.box(rect, GREEN if rect.collidepoint(self.hover) else LIGHT, 8)
-                self.piece(match.game.current_turn, kind, 62, rect.centerx, rect.y + 35)
-                self.text(kind.value.title(), rect.centerx, rect.y + 78, 14, BG, True, "center")
+            self.text("Promote pawn", cx, y + p(42), t.HEADING, bold=True, anchor="center")
+            for kind, rect in layout.choices.items():
+                self.box(rect, t.GREEN if rect.collidepoint(self.hover) else t.WHITE_TILE)
+                self.piece(match.game.current_turn, kind, p(62), rect.centerx, rect.y + p(35))
+                self.text(kind.value.title(), rect.centerx, rect.y + p(78), t.META, t.BG, True, "center")
             return
-        if match.claims:
+        if match.confirm == "resign":
+            color = match.bottom if match.preset else match.game.current_turn
+            title, note, action = "Resign game?", f"{color.value.title()} will lose this game.", "Resign"
+        elif match.confirm == "restart":
+            title, note, action = "Restart game?", "Start over with the same settings.", "Restart"
+        elif match.claims:
             reason = min(match.claims, key=lambda item: item.value)
             title, note, action = "Claim a draw?", DRAW_NAMES[reason], "Claim draw"
         else:
             title, note, action = "Agree to a draw?", "Both players must agree to end the game.", "Agree"
-        self.text(title, cx, y + 46, 25, TEXT, True, "center")
-        self.text(note, cx, y + 89, 16, MUTED, anchor="center")
-        self.button(CANCEL, "Cancel")
-        self.button(ACCEPT, action, primary=True)
+        self.text(title, cx, y + p(46), t.HEADING, bold=True, anchor="center")
+        self.text(note, cx, y + p(89), t.BODY, t.SECONDARY, anchor="center")
+        self.button(layout.cancel, "Cancel")
+        self.button(layout.accept, action, primary=True)
