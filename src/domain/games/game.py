@@ -43,6 +43,10 @@ class Game:
         self._position_counts: Counter[PositionKey] = Counter()
         self.start_game()
 
+    def clone(self) -> Game:
+        """Copy the current game, including its history and repetition counts."""
+        return deepcopy(self)
+
     @classmethod
     def from_position(
         cls,
@@ -332,7 +336,7 @@ class Game:
             raise InvalidMoveError("The game has ended")
         preview = self
         if intended_move is not None:
-            preview = deepcopy(self)
+            preview = self.clone()
             preview.make_move(*intended_move)
         if reason not in preview._draw_options():
             raise InvalidMoveError("This draw cannot be claimed")
